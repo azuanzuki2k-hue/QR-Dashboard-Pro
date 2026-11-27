@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QR Dashboard Pro</title>
+
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tsparticles@2.12.0/tsparticles.bundle.min.js"></script>
+
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:'Segoe UI',sans-serif;}
+body{background:#04111f;min-height:100vh;overflow-x:hidden;}
+#tsparticles{position:fixed;width:100%;height:100%;z-index:-1;}
+.container{width:95%;max-width:1600px;margin:auto;padding:25px;}
+.header{background:rgba(255,255,255,.08);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.1);padding:25px;border-radius:25px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:15px;margin-bottom:25px;}
+.title{color:white;}
+.title h1{font-size:32px;}
+.title p{color:#ccc;margin-top:5px;}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
+.controls input[type=text]{padding:12px;border:none;border-radius:12px;}
+.controls input[type=file]{color:#ccc;max-width:230px;}
+.controls button{padding:12px 18px;border:none;border-radius:12px;background:#00AAFF;color:white;cursor:pointer;font-weight:bold;transition:.3s;}
+.controls button:hover{background:#0088cc;}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px;margin-bottom:25px;}
+.stat{background:rgba(255,255,255,.08);backdrop-filter:blur(15px);border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:20px;text-align:center;color:white;}
+.stat h2{font-size:36px;color:#00AAFF;margin-top:10px;}
+.stat h2.ok{color:#2ecc71;font-size:26px;}
+.stat h2.err{color:#ff5555;font-size:26px;}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px;}
+.card{background:rgba(255,255,255,.08);backdrop-filter:blur(20px);padding:15px;border-radius:20px;border:1px solid rgba(255,255,255,.1);transition:.3s;}
+.card:hover{transform:translateY(-5px);box-shadow:0 0 30px rgba(0,170,255,.5);}
+.card img{width:100%;height:250px;object-fit:contain;background:white;border-radius:15px;cursor:pointer;transition:.3s;}
+.card img:hover{transform:scale(1.03);}
+.card input{width:100%;margin-top:10px;padding:12px;border:none;border-radius:10px;}
+.delete-btn{width:100%;margin-top:10px;padding:10px;background:#ff4444;color:white;border:none;border-radius:10px;cursor:pointer;}
+.delete-btn:hover{background:#ff2222;}
+.modal{display:none;position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.92);backdrop-filter:blur(10px);justify-content:center;align-items:center;z-index:9999;}
+.modal-content{max-width:90%;max-height:90%;border-radius:20px;box-shadow:0 0 50px rgba(0,170,255,.9);animation:zoomIn .3s ease;background:white;}
+.close-modal{position:absolute;right:40px;top:15px;font-size:55px;color:white;cursor:pointer;}
+.close-modal:hover{color:#00AAFF;}
+@keyframes zoomIn{from{opacity:0;transform:scale(.7);}to{opacity:1;transform:scale(1);}}
+::-webkit-scrollbar{width:8px;}
+::-webkit-scrollbar-thumb{background:#00AAFF;border-radius:20px;}
+</style>
+</head>
+<body>
+
+<div id="tsparticles"></div>
+
+<div class="container">
+
+  <div class="header">
+    <div class="title">
+      <h1>🚀 QR Dashboard Pro</h1>
+      <p>Pengurusan QR Code Profesional</p>
+    </div>
+
+    <div class="controls">
+      <input type="file" id="upload" multiple accept="image/*">
+      <input type="text" id="search" placeholder="Cari QR">
+      <button id="saveBtn">💾 Simpan Dashboard</button>
+      <input type="file" id="loadFile" accept=".json" style="display:none">
+      <button id="importBtn">📂 Import Dashboard</button>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">Jumlah QR<h2 id="totalQR">0</h2></div>
+    <div class="stat">Simpanan Auto<h2 id="status" class="ok">Memuatkan...</h2></div>
+  </div>
+
+  <div id="gallery" class="gallery"></div>
+</div>
+
+<div id="imageModal" class="modal">
+  <span class="close-modal">&times;</span>
+  <img id="previewImage" class="modal-content">
+</div>
+
+<script>
+let qrData = [];
+
+const gallery = document.getElementById("gallery");
+const upload = document.getElementById("upload");
+const search = document.getElementById("search");
+const statusEl = document.getElementById("status");
+
+/* ---------- IndexedDB (simpanan kekal, kapasiti besar) ---------- */
+
+const DB_NAME = "qrDashboardDB";
+const STORE = "items";
+let db = null;
+
+function openDB(){
+  return new Promise((resolve, reject)=>{
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = ()=>{
+      req.result.createObjectStore(STORE, {keyPath:"id"});
+    };
+    req.onsuccess = ()=> resolve(req.result);
+    req.onerror = ()=> reject(req.error);
+  });
+}
+
+function setStatus(text, ok){
+  statusEl.textContent = text;
+  statusEl.className = ok ? "ok" : "err";
+}
+
+/* Simpan semua (termasuk susunan) dalam satu transaksi */
+function saveData(){
+  if(!db) return Promise.resolve();
+  return new Promise((resolve)=>{
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    store.clear();
+    qrData.forEach((item, i)=> store.put({...item, order:i}));
+    tx.oncomplete = ()=>{
+      setStatus("✔ Disimpan " + new Date().toLocaleTimeString(), true);
+      resolve();
+    };
+    tx.onerror = tx.onabort = ()=>{
+      setStatus("✖ Gagal simpan", false);
+      alert("Gagal menyimpan. Sila guna butang 'Simpan Dashboard' untuk backup fail JSON.");
+      resolve();
+    };
+  });
+}
+
+function loadFromDB(){
+  return new Promise((resolve)=>{
+    const req = db.transaction(STORE).objectStore(STORE).getAll();
+    req.onsuccess = ()=>{
+      resolve(req.result.sort((a,b)=>(a.order||0)-(b.order||0)));
+    };
+    req.onerror = ()=> resolve([]);
+  });
+}
+
+function newId(){
+  return Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+}
+
+async function init(){
+  try{
+    db = await openDB();
+    qrData = await loadFromDB();
+
+    /* Pindah data lama dari localStorage (jika ada) */
+    const old = localStorage.getItem("qrDashboardData");
+    if(old && qrData.length === 0){
+      try{
+        const parsed = JSON.parse(old);
+        qrData = parsed.map(x=>({id:newId(), name:x.name, image:x.image}));
+        await saveData();
+      }catch(e){}
+    }
+
+    /* Minta browser jangan padam simpanan */
+    if(navigator.storage && navigator.storage.persist){
+      navigator.storage.persist();
+    }
+
+    setStatus("✔ Sedia", true);
+  }catch(err){
+    console.error(err);
+    setStatus("✖ Simpanan tidak tersedia", false);
+  }
+  render();
+}
+
+/* ---------- UI ---------- */
+
+function updateStats(){
+  document.getElementById("totalQR").innerText = qrData.length;
+}
+
+upload.addEventListener("change", async (e)=>{
+  const files = [...e.target.files];
+
+  const items = await Promise.all(files.map(file=>
+    new Promise(resolve=>{
+      const reader = new FileReader();
+      reader.onload = evt => resolve({
+        id:newId(),
+        name:file.name,
+        image:evt.target.result
+      });
+      reader.readAsDataURL(file);
+    })
+  ));
+
+  qrData.push(...items);
+  await saveData();
+  render();
+  upload.value = "";
+});
+
+function render(){
+  gallery.innerHTML = "";
+  updateStats();
+
+  const keyword = search.value.toLowerCase();
+
+  qrData
+    .filter(item => item.name.toLowerCase().includes(keyword))
+    .forEach(item=>{
+      const card = document.createElement("div");
+      card.className = "card";
+      card.dataset.id = item.id;
+
+      const img = document.createElement("img");
+      img.src = item.image;
+      img.addEventListener("click", ()=> openPreview(item.image));
+
+      const input = document.createElement("input");
+      input.value = item.name;
+      input.addEventListener("change", ()=> renameItem(item.id, input.value));
+
+      const del = document.createElement("button");
+      del.className = "delete-btn";
+      del.textContent = "Padam QR";
+      del.addEventListener("click", ()=> deleteItem(item.id));
+
+      card.append(img, input, del);
+      gallery.appendChild(card);
+    });
+}
+
+/* Sortable: dimulakan sekali sahaja */
+new Sortable(gallery, {
+  animation:200,
+  onEnd:function(){
+    if(search.value){
+      render();  /* susun semula tidak dibenarkan semasa carian */
+      return;
+    }
+    const ids = [...gallery.children].map(c=>c.dataset.id);
+    qrData = ids.map(id => qrData.find(x=>x.id===id));
+    saveData();
+  }
+});
+
+function renameItem(id, newName){
+  const item = qrData.find(x=>x.id===id);
+  if(item){
+    item.name = newName;
+    saveData();
+  }
+}
+
+function deleteItem(id){
+  if(confirm("Padam QR ini?")){
+    qrData = qrData.filter(x=>x.id!==id);
+    saveData();
+    render();
+  }
+}
+
+search.addEventListener("input", render);
+
+/* ---------- Preview ---------- */
+
+const modal = document.getElementById("imageModal");
+const previewImage = document.getElementById("previewImage");
+const closeModal = document.querySelector(".close-modal");
+
+function openPreview(image){
+  modal.style.display = "flex";
+  previewImage.src = image;
+}
+closeModal.onclick = ()=> modal.style.display = "none";
+modal.onclick = (e)=>{ if(e.target===modal) modal.style.display = "none"; };
+document.addEventListener("keydown", (e)=>{
+  if(e.key==="Escape") modal.style.display = "none";
+});
+
+/* ---------- Export / Import (backup fail JSON, termasuk gambar) ---------- */
+
+document.getElementById("saveBtn").addEventListener("click", ()=>{
+  const backup = {
+    version:"2.0",
+    created:new Date().toISOString(),
+    qrData:qrData
+  };
+
+  const blob = new Blob([JSON.stringify(backup)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "QR-Dashboard-Backup.json";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById("importBtn").addEventListener("click", ()=>{
+  document.getElementById("loadFile").click();
+});
+
+document.getElementById("loadFile").addEventListener("change", (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+
+  const reader = new FileReader();
+  reader.onload = async function(event){
+    try{
+      const imported = JSON.parse(event.target.result);
+      const list = Array.isArray(imported) ? imported : imported.qrData;
+      if(!Array.isArray(list)) throw new Error("format");
+
+      qrData = list.map(x=>({
+        id:newId(),
+        name:x.name,
+        image:x.image
+      }));
+
+      await saveData();
+      render();
+      alert("Dashboard berjaya dimuatkan");
+    }catch(err){
+      alert("Fail tidak sah");
+    }
+    e.target.value = "";
+  };
+  reader.readAsText(file);
+});
+
+/* ---------- Particles ---------- */
+
+tsParticles.load("tsparticles", {
+  background:{color:"#04111f"},
+  particles:{
+    number:{value:100},
+    color:{value:["#00AAFF","#FFFFFF"]},
+    links:{enable:true,distance:150,opacity:0.3,color:"#00AAFF"},
+    move:{enable:true,speed:1.5},
+    size:{value:{min:1,max:4}},
+    opacity:{value:0.8}
+  }
+});
+
+init();
+</script>
+
+</body>
+</html>
